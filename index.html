@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>3D Car Physics – Three.js + Cannon</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #000; }
+  </style>
+</head>
+<body>
+<script type="module">
+
+// ---------------- IMPORT LIBRARIES ----------------
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.158/build/three.module.js";
+import { OrbitControls } from "https://cdn.jsdelivr.net/npm/three@0.158/examples/jsm/controls/OrbitControls.js";
+import * as CANNON from "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js";
+
+// ---------------- THREE.JS SCENE ----------------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+camera.position.set(0, 8, 12);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// Debug controls
+const controls = new OrbitControls(camera, renderer.domElement);
+
+// Lighting
+scene.add(new THREE.DirectionalLight(0xffffff, 1).position.set(10,20,10));
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+
+// ---------------- CANNON WORLD ----------------
+const world = new CANNON.World({
+  gravity: new CANNON.Vec3(0, -20, 0)
+});
+world.broadphase = new CANNON.SAPBroadphase(world);
+
+// ---------------- HILLY TERRAIN ----------------
+const size = 200;
+const segments = 128;
+const maxHeight = 5;
+
+// Create geometry
+const groundGeo = new THREE.PlaneGeometry(size, size, segments, segments);
+groundGeo.rotateX(-Math.PI/2);
+
+// Add hills by modifying vertices
+for (let i = 0; i < groundGeo.vertices?.length || groundGeo.attributes.position.count; i++) {
+  let y = Math.sin(i * 0.2) * 2 + Math.sin(i * 0.05) * 3;
+  groundGeo.attributes.position.setY(i, y);
+}
+groundGeo.computeVertexNormals();
+
+// Three.js mesh
+const groundMat = new THREE.MeshStandardMaterial({ color: 0x228B22 });
+const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+scene.add(groundMesh);
+
+// Cannon heightfield shape
+function makeHeightData() {
+  const data = [];
+  for (let x = 0; x <= segments; x++) {
+    data.push([]);
+    for (let z = 0; z <= segments; z++) {
+      let y = Math.sin(x*0.3)*2 + Math.sin(z*0.6)*3;
+      data[x].push(y);
+    }
+  }
+  return data;
+}
+const heightData = makeHeightData();
+const hfShape = new CANNON.Heightfield(heightData, { elementSize: size/segments });
+
+const hfBody = new CANNON.Body({ mass: 0 });
+hfBody.addShape(hfShape);
+hfBody.position.set(-size/2, 0, -size/2);
+hfBody.quaternion.setFromEuler(-Math.PI/2, 0, 0);
+world.addBody(hfBody);
+
+// ---------------- CAR BODY ----------------
+const carBody = new CANNON.Body({
+  mass: 150,
+  shape: new CANNON.Box(new CANNON.Vec3(1,0.5,2)),
+  position: new CANNON.Vec3(0, 10, 0)
+});
+world.addBody(carBody);
+
+// Three.js car
+const carGroup = new THREE.Group();
+const carMesh = new THREE.Mesh(
+  new THREE.BoxGeometry(2,1,4),
+  new THREE.MeshStandardMaterial({ color: 0xff3333 })
+);
+carMesh.position.y = 1;
+carGroup.add(carMesh);
+scene.add(carGroup);
+
+// ---------------- CAR CONTROLS ----------------
+let keys = {};
+window.addEventListener("keydown", e => keys[e.key.toLowerCase()] = true);
+window.addEventListener("keyup", e => keys[e.key.toLowerCase()] = false);
+
+const engineForce = 300;
+const turnRate = 0.04;
+
+// ---------------- ANIMATION LOOP ----------------
+function animate() {
+  requestAnimationFrame(animate);
+
+  // --- CAR CONTROL PHYSICS ---
+  let forward = keys["w"] || keys["arrowup"];
+  let back    = keys["s"] || keys["arrowdown"];
+  let left    = keys["a"] || keys["arrowleft"];
+  let right   = keys["d"] || keys["arrowright"];
+
+  // Forward/backward force
+  let force = 0;
+  if (forward) force = -engineForce;
+  if (back)    force =  engineForce;
+
+  const direction = new CANNON.Vec3(
+    Math.sin(carBody.quaternion.y),
+    0,
+    Math.cos(carBody.quaternion.y)
+  );
+  carBody.applyForce(direction.scale(force), carBody.position);
+
+  // Turning
+  if (left)  carBody.quaternion.y += turnRate;
+  if (right) carBody.quaternion.y -= turnRate;
+
+  // Step physics
+  world.step(1/60);
+
+  // Sync Three.js car
+  carGroup.position.copy(carBody.position);
+  carGroup.quaternion.copy(carBody.quaternion);
+
+  // Camera follow
+  const camOffset = new THREE.Vector3(0, 5, 10).applyQuaternion(carGroup.quaternion);
+  camera.position.lerp(carGroup.position.clone().add(camOffset), 0.1);
+  camera.lookAt(carGroup.position);
+
+  renderer.render(scene, camera);
+}
+
+animate();
+
+// Resize
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+</script>
+</body>
+</html>
